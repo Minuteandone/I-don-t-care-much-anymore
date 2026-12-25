@@ -1,15 +1,15 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ASM to MIDI</title><style>body{font:16px system-ui;background:#151923;color:#edf2ff;max-width:850px;margin:40px auto;padding:0 20px}textarea{box-sizing:border-box;width:100%;height:45vh;background:#222838;color:inherit;padding:14px;border:1px solid #59647a;border-radius:10px;font:14px monospace}button,input{font:inherit;margin:8px 0;padding:10px;border-radius:8px}button{background:#a8d9ff;border:0;color:#142133}pre{white-space:pre-wrap}label{display:block}</style><h1>ASM → MIDI</h1><p>Paste music assembly or open a local file. Conversion runs entirely in your browser.</p><input id="file" type="file" accept=".asm,.txt"><textarea id="src" placeholder="Paste RGBDS music assembly here"></textarea><label>Loop repetitions <input id="loops" type="number" min="1" max="32" value="2"></label><button id="go">Convert and download MIDI</button><pre id="status" role="status"></pre><script>
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ASM to MIDI</title><style>body{font:16px system-ui;background:#151923;color:#edf2ff;max-width:850px;margin:40px auto;padding:0 20px}textarea{box-sizing:border-box;width:100%;height:45vh;background:#222838;color:inherit;padding:14px;border:1px solid #59647a;border-radius:10px;font:14px monospace}button,input{font:inherit;margin:8px 0;padding:10px;border-radius:8px}button{background:#a8d9ff;border:0;color:#142133}pre{white-space:pre-wrap}label{display:block}</style><h1>ASM → MIDI</h1><p>Paste music assembly or open a local file. Conversion runs entirely in your browser.</p><input id="file" type="file" accept=".asm,.txt"><textarea id="src" placeholder="Paste RGBDS music assembly here"></textarea><label>Loop repetitions <input id="loops" type="number" min="1" max="32" value="2"></label><button id="go">Convert and download MIDI</button><div><button id="play">▶ Play</button> <button id="stop">■ Stop</button> <label>Volume <input id="volume" type="range" min="0" max="1" step=".01" value=".35"></label><div id="mix"></div><progress id="progress" value="0" max="1" style="width:100%"></progress></div><pre id="status" role="status"></pre><script>
 const $=id=>document.getElementById(id);
 $('file').onchange=async()=>{if($('file').files[0])$('src').value=await $('file').files[0].text()};
 const ascii=s=>Array.from(s,c=>c.charCodeAt(0)), be=(n,k)=>Array.from({length:k},(_,i)=>(n>>>((k-i-1)*8))&255);
 function vlq(n){let a=[n&127];while(n>127){n>>>=7;a.unshift((n&127)|128)}return a}
 function track(events,end){let a=[],last=0;events.sort((x,y)=>x[0]-y[0]);for(const [t,m] of events){a.push(...vlq(t-last),...m);last=t}a.push(...vlq(end-last),255,47,0);return ascii('MTrk').concat(be(a.length,4),a)}
 function convert(source,repeats){
-let code=[],labels=new Map(),channels=[],scope='',warnings=new Set(),tempos=[],tracks=[],ends=[];
+let code=[],labels=new Map(),channels=[],scope='',warnings=new Set(),tempos=[],tracks=[],ends=[],voices=[];
 for(let raw of source.split(/\r?\n/)){let line=raw.split(';')[0].trim();if(!line)continue;let l=line.match(/^([\w.]+):{0,2}$/);if(l&&(line.endsWith(':')||line.startsWith('.'))){let name=l[1];if(!name.startsWith('.'))scope=name;labels.set(name.startsWith('.')?scope+name:name,code.length);continue}let [op,...tail]=line.split(/\s+/);let a=tail.join(' ').split(',').map(s=>s.trim());if(op==='channel')channels.push([+a[0],a[1]]);code.push([op,a,scope])}
 if(!channels.length)throw Error('No channel declarations found');
 let pitches=['C_','C#','D_','D#','E_','F_','F#','G_','G#','A_','A#','B_'];
-for(let [num,label] of channels){if(![1,2,3,4].includes(num))throw Error('Unsupported channel');let ch=num===4?9:num-1,pc=labels.get(label),t=0,oct=4,speed=12,vol=12,stack=[],counts=new Map(),events=[],done=false;
+for(let [num,label] of channels){if(![1,2,3,4].includes(num))throw Error('Unsupported channel');let ch=num===4?9:num-1,pc=labels.get(label),t=0,oct=4,speed=12,vol=12,stack=[],counts=new Map(),events=[],done=false,duty=2,pan=0;
 if(ch!==9)events.push([0,[192+ch,num<3?80:38]]);
 for(let step=0;step<200000;step++){if(!code[pc])throw Error('Missing label or channel fell off end: '+label);let here=pc,[op,a,sc]=code[pc++];let target=s=>labels.get(s.startsWith('.')?sc+s:s);
 switch(op){
@@ -17,15 +17,36 @@ case 'octave':oct=+a[0];break;
 case 'note_type':case 'drum_speed':speed=+a[0];if(a.length>1)vol=+a[1];break;
 case 'volume_envelope':vol=+a[0];break;
 case 'tempo':if(num===1)tempos.push([t,[255,81,3,...be(Math.round(60000000*+a[0]/19200),3)]]);break;
-case 'stereo_panning':events.push([t,[176+ch,10,a[0]===a[1]?64:a[0]==='TRUE'?0:127]]);break;
-case 'note':case 'drum_note':case 'rest':{let d=+a.at(-1)*speed*10;if(!Number.isSafeInteger(d)||d<=0)throw Error('Invalid duration');if(op!=='rest'){let p=op==='drum_note'?35+(+a[0]-1)%12:12*(oct+1)+pitches.indexOf(a[0]);if(p<0||p>127||(op==='note'&&!pitches.includes(a[0])))throw Error('Invalid pitch');let v=num===4?90:num===3?([0,100,50,25][vol]??100):Math.max(0,Math.min(127,Math.round(vol*127/15)));if(v)events.push([t,[144+ch,p,v]],[t+d,[128+ch,p,0]])}t+=d;break}
+case 'stereo_panning':pan=a[0]===a[1]?0:a[0]==='TRUE'?-1:1;events.push([t,[176+ch,10,a[0]===a[1]?64:a[0]==='TRUE'?0:127]]);break;
+case 'note':case 'drum_note':case 'rest':{let d=+a.at(-1)*speed*10;if(!Number.isSafeInteger(d)||d<=0)throw Error('Invalid duration');if(op!=='rest'){let p=op==='drum_note'?35+(+a[0]-1)%12:12*(oct+1)+pitches.indexOf(a[0]);if(p<0||p>127||(op==='note'&&!pitches.includes(a[0])))throw Error('Invalid pitch');let v=num===4?90:num===3?([0,100,50,25][vol]??100):Math.max(0,Math.min(127,Math.round(vol*127/15)));if(v){events.push([t,[144+ch,p,v]],[t+d,[128+ch,p,0]]);voices.push({num,p,v,t,d,duty,pan})}}t+=d;break}
 case 'sound_call':stack.push(pc);pc=target(a[0]);break;
 case 'sound_ret':if(stack.length)pc=stack.pop();else done=true;break;
 case 'sound_loop':{let n=+a[0]||repeats,c=(counts.get(here)||0)+1;if(c<n){counts.set(here,c);pc=target(a[1])}else{counts.delete(here);if(+a[0]===0)done=true}break}
 case 'sound_jump':pc=target(a[0]);break;
-case 'duty_cycle':case 'pitch_offset':case 'vibrato':case 'volume':case 'toggle_noise':warnings.add(op);break;
+case 'duty_cycle':duty=+a[0];break;case 'pitch_offset':case 'vibrato':case 'volume':case 'toggle_noise':warnings.add(op);break;
 default:throw Error('Unsupported command: '+op)
 }if(done)break}if(!done)throw Error('Instruction limit exceeded');tracks.push(track(events,t));ends.push(t)}
-let end=Math.max(...ends);tracks.unshift(track(tempos.length?tempos:[[0,[255,81,3,7,161,32]]],end));return {bytes:new Uint8Array(ascii('MThd').concat(be(6,4),be(1,2),be(tracks.length,2),be(480,2),...tracks)),report:ends.map((t,i)=>'Channel '+channels[i][0]+': '+(t/480).toFixed(2)+' beats').join('\n')+'\n'+(new Set(ends).size>1?'Warning: unequal channel lengths.\n':'')+'Approximate MIDI instruments and percussion. Ignored hardware effects: '+[...warnings].join(', ')}}
+let end=Math.max(...ends);tracks.unshift(track(tempos.length?tempos:[[0,[255,81,3,7,161,32]]],end));return {voices,tempos,end,bytes:new Uint8Array(ascii('MThd').concat(be(6,4),be(1,2),be(tracks.length,2),be(480,2),...tracks)),report:ends.map((t,i)=>'Channel '+channels[i][0]+': '+(t/480).toFixed(2)+' beats').join('\n')+'\n'+(new Set(ends).size>1?'Warning: unequal channel lengths.\n':'')+'Approximate MIDI instruments and percussion. Ignored hardware effects: '+[...warnings].join(', ')}}
 $('go').onclick=()=>{try{let n=+$('loops').value;if(!Number.isInteger(n)||n<1||n>32)throw Error('Choose 1–32 loops');let r=convert($('src').value,n),url=URL.createObjectURL(new Blob([r.bytes],{type:'audio/midi'})),a=document.createElement('a');a.href=url;a.download='converted.mid';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);$('status').textContent=r.report}catch(e){$('status').textContent=e.message}};
+
+let audio,master,buses=[],timer=0,run=0;
+for(let i=1;i<=4;i++){let l=document.createElement('label');l.style.display='inline-block';l.style.marginRight='16px';let c=document.createElement('input');c.type='checkbox';c.checked=true;c.id='ch'+i;c.onchange=()=>{if(buses[i])buses[i].gain.value=c.checked?1:0};l.append(c,' Channel '+i);$('mix').append(l)}
+function stop(){run++;clearInterval(timer);if(audio){audio.close().catch(()=>{});audio=null}buses=[];$('progress').value=0}
+$('stop').onclick=stop;
+$('volume').oninput=()=>{if(audio&&master)master.gain.setTargetAtTime(+$('volume').value,audio.currentTime,.02)};
+$('play').onclick=async()=>{stop();let token=run;try{
+let n=+$('loops').value;if(!Number.isInteger(n)||n<1||n>32)throw Error('Choose 1–32 loops');
+let r=convert($('src').value,n);audio=new (window.AudioContext||window.webkitAudioContext)();let ctx=audio;await ctx.resume();if(token!==run)return;
+master=ctx.createGain();master.gain.value=+$('volume').value;master.connect(ctx.destination);
+for(let i=1;i<=4;i++){let g=ctx.createGain();g.gain.value=$('ch'+i).checked?1:0;g.connect(master);buses[i]=g}
+let changes=r.tempos.map(([t,m])=>[t,(m[3]*65536+m[4]*256+m[5])/1e6]).sort((a,b)=>a[0]-b[0]);
+function seconds(t){let prev=0,rate=.5,s=0;for(let [at,v] of changes){if(at>t)break;s+=(at-prev)*rate/480;prev=at;rate=v}return s+(t-prev)*rate/480}
+let waves=[.125,.25,.5,.75].map(d=>{let re=new Float32Array(33),im=new Float32Array(33);for(let k=1;k<33;k++){re[k]=2*Math.sin(2*Math.PI*k*d)/(Math.PI*k);im[k]=2*(1-Math.cos(2*Math.PI*k*d))/(Math.PI*k)}return ctx.createPeriodicWave(re,im)});
+let noise=ctx.createBuffer(1,ctx.sampleRate,ctx.sampleRate),data=noise.getChannelData(0);for(let i=0;i<data.length;i++)data[i]=Math.random()*2-1;
+let notes=r.voices.map(v=>({...v,start:seconds(v.t),duration:seconds(v.t+v.d)-seconds(v.t)})).sort((a,b)=>a.start-b.start),start=ctx.currentTime+.08,total=seconds(r.end),idx=0;
+function schedule(){if(token!==run)return;let elapsed=ctx.currentTime-start;while(idx<notes.length&&notes[idx].start<elapsed+.25){let v=notes[idx++],at=Math.max(ctx.currentTime,start+v.start),dur=Math.max(.005,v.duration),end=at+dur,g=ctx.createGain(),p=ctx.createStereoPanner?ctx.createStereoPanner():ctx.createGain();if(p.pan)p.pan.value=v.pan;g.connect(p);p.connect(buses[v.num]);let o;if(v.num===4){o=ctx.createBufferSource();o.buffer=noise;o.loop=true;end=at+Math.min(dur,.12)}else{o=ctx.createOscillator();if(v.num===3)o.type='triangle';else o.setPeriodicWave(waves[v.duty]||waves[2]);o.frequency.value=440*Math.pow(2,(v.p-69)/12)}
+let amp=v.v/127*(v.num===4?.09:.16);g.gain.setValueAtTime(0,at);g.gain.linearRampToValueAtTime(amp,at+Math.min(.004,(end-at)/3));g.gain.setValueAtTime(amp,Math.max(at+.004,end-.008));g.gain.linearRampToValueAtTime(0,end+.005);o.connect(g);o.start(at);o.stop(end+.01);o.onended=()=>{o.disconnect();g.disconnect();p.disconnect()}}
+$('progress').value=Math.max(0,Math.min(1,elapsed/total));if(elapsed>total+.1){stop();$('progress').value=1}}
+$('status').textContent=r.report+'\nBrowser playback: approximate chip synthesis.';schedule();timer=setInterval(schedule,40);
+}catch(e){stop();$('status').textContent=e.message}};
 </script></html>
